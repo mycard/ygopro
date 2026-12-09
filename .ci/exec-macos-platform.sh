@@ -11,7 +11,7 @@ rm -rf sqlite3/VERSION sqlite3/version
 
 brew install nasm
 
-./premake5 gmake
+./premake5-$(uname -m) gmake
 
 cd build
 make config=release -j$(sysctl -n hw.ncpu)

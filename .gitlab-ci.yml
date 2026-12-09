@@ -73,32 +73,34 @@ mat_submodules:
       - ocgcore
       - script
 
-#mat_linux:
-#  stage: prepare
-#  tags:
-#    - linux
-#  script:
-#    - apt update; apt -y install git wget tar
-#    - ./.ci/prepare-irrlicht.sh
-#    # - wget -O - https://cdn02.moecube.com:444/ygopro-build-materials/premake-5.0.0-beta6-linux.tar.gz | tar zfx -
-#    # - env PROCESSOR_COUNT=$(nproc) ./.ci/libevent-prebuild.sh
-#  artifacts:
-#    paths:
-#      # - premake5
-#      - irrlicht
-#      # - libevent-stable
-#  image: git-registry.mycard.moe/mycard/docker-runner-base:debian11
+mat_linux:
+  stage: prepare
+  tags:
+    - linux
+  script:
+    # premake5: the upstream release build for glibc >= 2.35
+    - wget -O - https://mat-cacher.moenext.com/https://github.com/premake/premake-core/releases/download/v5.0.0/premake-5.0.0-linux-glibc-2.35.tar.gz?sha256sum=8e50e143402de3ce0f0fefe4bb3f4f6a7db46c7d66203dc9f134c0348ebfe6c5 | tar zfx -
+    - chmod +x premake5
+  artifacts:
+    paths:
+      - premake5
 
 mat_macos:
   stage: prepare
   tags:
     - linux
   script:
-    - wget -O - https://cdn02.moecube.com:444/premake5-built/premake-5.0.0-macosx.tar.gz | tar zfx -
-    - chmod +x premake5
+    # premake5 for each macOS runner: the upstream macosx build is arm64, macosx-x64 is x86_64
+    - mkdir -p premake-arm64 premake-x86_64
+    - wget -O - https://mat-cacher.moenext.com/https://github.com/premake/premake-core/releases/download/v5.0.0/premake-5.0.0-macosx.tar.gz?sha256sum=8952855a0d824f63ca22721f3f32ee947a4762c01008f9eddefeba133bafda0d | tar zfx - -C premake-arm64
+    - wget -O - https://mat-cacher.moenext.com/https://github.com/premake/premake-core/releases/download/v5.0.0/premake-5.0.0-macosx-x64.tar.gz?sha256sum=6005c5da9a76d980bcd13e1c9e0b0b04b53e07a39717137b2ee826429a6bda48 | tar zfx - -C premake-x86_64
+    - mv premake-arm64/premake5 premake5-arm64
+    - mv premake-x86_64/premake5 premake5-x86_64
+    - chmod +x premake5-arm64 premake5-x86_64
   artifacts:
     paths:
-      - premake5
+      - premake5-arm64
+      - premake5-x86_64
 
 mat_windows:
   stage: prepare
@@ -106,7 +108,7 @@ mat_windows:
     - linux
   script:
     # premake5.exe
-    - wget https://cdn02.moecube.com:444/premake5-built/premake-5.0.0-windows.zip
+    - wget -O premake-5.0.0-windows.zip https://mat-cacher.moenext.com/https://github.com/premake/premake-core/releases/download/v5.0.0/premake-5.0.0-windows.zip?sha256sum=15e63506eed5dfd526b96c8e957a7feff2be6cfe70f46e353bfe4813b82e2fdc
     - 7z x -y premake-5.0.0-windows.zip
     # nasm.exe
     - wget -O nasm-3.02-win64.zip https://mat-cacher.moenext.com/https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip?sha256sum=161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7
@@ -166,15 +168,15 @@ exec_linux:
   extends: .exec_unix
   tags:
     - linux
-  image: git-registry.moenext.com/mycard/docker-ygopro-builder:latest
+  # debian13; the image already has nasm
+  image: git-registry.moenext.com/mycard/docker-ygopro-builder@sha256:ce73cf42a164df1941fe1ec2add7ac615fee8fb0dcfca5b7b91f573c860d3181
   dependencies:
     - mat_common
-    #- mat_linux
+    - mat_linux
     - mat_submodules
   script:
-    - apt update; apt -y install nasm
     - ./.ci/configure-audio.sh
-    - premake5 gmake
+    - ./premake5 gmake
     - cd build
     - make config=release -j$(nproc)
     - cd ..
