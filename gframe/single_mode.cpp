@@ -4,15 +4,23 @@
 #include "duelclient.h"
 #include "game.h"
 #include "data_manager.h"
+#include "replay.h"
 #include "../ocgcore/ocgapi.h"
 
 namespace ygo {
 
-intptr_t SingleMode::pduel = 0;
-bool SingleMode::is_closing = false;
-bool SingleMode::is_continuing = false;
-Replay SingleMode::last_replay;
-size_t SingleMode::last_replay_response_size = 0;
+namespace {
+	intptr_t pduel{};
+	bool is_closing{};
+	bool is_continuing{};
+	Replay last_replay;
+	size_t last_replay_response_size{};
+
+	inline void ReloadLocation(int player, int location, int flag, std::vector<unsigned char>& queryBuffer) {
+		query_field_card(pduel, player, location, flag, queryBuffer.data(), 0);
+		mainGame->dField.UpdateFieldCard(mainGame->LocalPlayer(player), location, queryBuffer.data());
+	}
+}
 
 bool SingleMode::StartPlay() {
 	std::thread(SinglePlayThread).detach();
@@ -45,15 +53,10 @@ void SingleMode::SinglePlayThread() {
 	rh.base.props[7] = static_cast<uint8_t>(ShuffleVersion::None);
 	for (auto& x : rh.seed_sequence)
 		x = rd();
-	std::seed_seq seed(rh.seed_sequence, rh.seed_sequence + SEED_COUNT);
-	std::mt19937 rnd(seed);
-	uint32_t duel_seed[SEED_COUNT]{};
-	for (auto& x : duel_seed)
-		x = rnd();
 	set_script_reader(DataManager::ScriptReaderEx);
 	set_card_reader(DataManager::CardReader);
 	set_message_handler(SingleMode::MessageHandler);
-	pduel = create_duel_v2(duel_seed);
+	pduel = create_duel_v2(rh.seed_sequence);
 	set_player_info(pduel, 0, start_lp, start_hand, draw_count);
 	set_player_info(pduel, 1, start_lp, start_hand, draw_count);
 	mainGame->dInfo.lp[0] = start_lp;
@@ -87,9 +90,17 @@ void SingleMode::SinglePlayThread() {
 		if(!preload_script(pduel, filename))
 			slen = 0;
 	}
-	if(slen == 0) {
+	int len = get_message_length(pduel);
+	if(slen == 0 || len < 0) {
 		end_duel(pduel);
+		pduel = 0;
 		return;
+	}
+	std::vector<unsigned char> engineBuffer;
+	engineBuffer.reserve(SIZE_MESSAGE_BUFFER);
+	if (len > 0) {
+		engineBuffer.resize(len);
+		get_message(pduel, engineBuffer.data());
 	}
 	mainGame->gMutex.lock();
 	mainGame->HideElement(mainGame->wSinglePlay);
@@ -106,11 +117,8 @@ void SingleMode::SinglePlayThread() {
 	mainGame->dInfo.isSingleMode = true;
 	mainGame->device->setEventReceiver(&mainGame->dField);
 	mainGame->gMutex.unlock();
-	std::vector<unsigned char> engineBuffer;
-	engineBuffer.resize(SIZE_MESSAGE_BUFFER);
 	is_closing = false;
 	is_continuing = true;
-	int len = get_message(pduel, engineBuffer.data());
 	if (len > 0)
 		is_continuing = SinglePlayAnalyze(engineBuffer.data(), len);
 	last_replay.BeginRecord();
@@ -164,6 +172,7 @@ void SingleMode::SinglePlayThread() {
 	if(mainGame->actionParam)
 		last_replay.SaveReplay(mainGame->ebRSName->getText());
 	end_duel(pduel);
+	pduel = 0;
 	if(!is_closing) {
 		mainGame->gMutex.lock();
 		mainGame->dInfo.isStarted = false;
@@ -812,10 +821,6 @@ bool SingleMode::SinglePlayAnalyze(unsigned char* msg, unsigned int len) {
 		}
 	}
 	return is_continuing;
-}
-inline void SingleMode::ReloadLocation(int player, int location, int flag, std::vector<unsigned char>& queryBuffer) {
-	query_field_card(pduel, player, location, flag, queryBuffer.data(), 0);
-	mainGame->dField.UpdateFieldCard(mainGame->LocalPlayer(player), location, queryBuffer.data());
 }
 void SingleMode::SinglePlayRefresh(int flag) {
 	std::vector<unsigned char> queryBuffer;

@@ -1,5 +1,6 @@
 #include <random>
 #include <thread>
+#include <vector>
 #include "replay_mode.h"
 #include "duelclient.h"
 #include "game.h"
@@ -8,18 +9,35 @@
 
 namespace ygo {
 
-intptr_t ReplayMode::pduel = 0;
 Replay ReplayMode::cur_replay;
-bool ReplayMode::is_continuing = true;
-bool ReplayMode::is_closing = false;
-bool ReplayMode::is_pausing = false;
-bool ReplayMode::is_paused = false;
-bool ReplayMode::is_swaping = false;
-bool ReplayMode::is_restarting = false;
-bool ReplayMode::exit_pending = false;
-int ReplayMode::skip_turn = 0;
-int ReplayMode::current_step = 0;
-int ReplayMode::skip_step = 0;
+
+namespace {
+	intptr_t pduel{};
+	bool is_continuing{true};
+	bool is_closing{};
+	bool is_pausing{};
+	bool is_paused{};
+	bool is_swaping{};
+	bool is_restarting{};
+	bool exit_pending{};
+	int skip_turn{};
+	int current_step{};
+	int skip_step{};
+
+	bool AnalyzeSingleMessages(std::vector<unsigned char>& engineBuffer) {
+		int len = get_message_length(pduel);
+		if (len <= 0)
+			return len == 0;
+		engineBuffer.resize(len);
+		get_message(pduel, engineBuffer.data());
+		return ReplayMode::ReplayAnalyze(engineBuffer.data(), len);
+	}
+
+	inline void ReloadLocation(int player, int location, int flag, std::vector<unsigned char>& queryBuffer) {
+		query_field_card(pduel, player, location, flag, queryBuffer.data(), 0);
+		mainGame->dField.UpdateFieldCard(mainGame->LocalPlayer(player), location, queryBuffer.data());
+	}
+}
 
 bool ReplayMode::StartReplay(int skipturn) {
 	skip_turn = skipturn;
@@ -77,13 +95,11 @@ void ReplayMode::ReplayThread() {
 	mainGame->dInfo.isReplay = true;
 	mainGame->dInfo.isReplaySkiping = (skip_turn > 0);
 	std::vector<unsigned char> engineBuffer;
-	engineBuffer.resize(SIZE_MESSAGE_BUFFER);
+	engineBuffer.reserve(SIZE_MESSAGE_BUFFER);
 	is_continuing = true;
 	skip_step = 0;
 	if(mainGame->dInfo.isSingleMode) {
-		int len = get_message(pduel, engineBuffer.data());
-		if (len > 0)
-			is_continuing = ReplayAnalyze(engineBuffer.data(), len);
+		is_continuing = AnalyzeSingleMessages(engineBuffer);
 	} else {
 		ReplayRefreshDeck(0);
 		ReplayRefreshDeck(1);
@@ -106,17 +122,16 @@ void ReplayMode::ReplayThread() {
 				mainGame->gMutex.lock();
 				is_restarting = false;
 				mainGame->dInfo.isReplaySkiping = true;
-				Restart(false);
+				if(!Restart(false))
+					break;
 				int step = current_step - 1;
 				if(step < 0)
 					step = 0;
 				if(mainGame->dInfo.isSingleMode) {
-					is_continuing = true;
 					skip_step = 0;
-					int len = get_message(pduel, engineBuffer.data());
-					if (len > 0) {
-						is_continuing = ReplayAnalyze(engineBuffer.data(), len);
-					}
+					is_continuing = AnalyzeSingleMessages(engineBuffer);
+					if(!is_continuing)
+						break;
 				} else {
 					ReplayRefreshDeck(0);
 					ReplayRefreshDeck(1);
@@ -211,9 +226,8 @@ bool ReplayMode::StartDuel() {
 				new_tag_card(pduel, code, 1, LOCATION_EXTRA);
 		}
 	} else {
-		char filename[256]{};
-		mysnprintf(filename, "./single/%s", cur_replay.script_name.c_str());
-		if(!preload_script(pduel, filename)) {
+		std::string full_path = "./single/" + cur_replay.script_name;
+		if(!preload_script(pduel, full_path.c_str())) {
 			return false;
 		}
 	}
@@ -249,7 +263,7 @@ void ReplayMode::EndDuel() {
 			mainGame->device->closeDevice();
 	}
 }
-void ReplayMode::Restart(bool refresh) {
+bool ReplayMode::Restart(bool refresh) {
 	end_duel(pduel);
 	mainGame->dInfo.isStarted = false;
 	mainGame->dInfo.isInDuel = false;
@@ -259,9 +273,8 @@ void ReplayMode::Restart(bool refresh) {
 	cur_replay.Rewind();
 	mainGame->dInfo.tag_player[0] = false;
 	mainGame->dInfo.tag_player[1] = false;
-	if(!StartDuel()) {
-		EndDuel();
-	}
+	if(!StartDuel())
+		return false;
 	if(refresh) {
 		mainGame->dField.RefreshAllCards();
 		mainGame->dInfo.isStarted = true;
@@ -274,6 +287,7 @@ void ReplayMode::Restart(bool refresh) {
 		std::swap(mainGame->dInfo.hostname_tag, mainGame->dInfo.clientname_tag);
 	}
 	skip_turn = 0;
+	return true;
 }
 void ReplayMode::Undo() {
 	if(skip_step > 0 || current_step == 0)
@@ -858,10 +872,6 @@ bool ReplayMode::ReplayAnalyze(unsigned char* msg, unsigned int len) {
 		}
 	}
 	return true;
-}
-inline void ReplayMode::ReloadLocation(int player, int location, int flag, std::vector<unsigned char>& queryBuffer) {
-	query_field_card(pduel, player, location, flag, queryBuffer.data(), 0);
-	mainGame->dField.UpdateFieldCard(mainGame->LocalPlayer(player), location, queryBuffer.data());
 }
 void ReplayMode::ReplayRefresh(int flag) {
 	std::vector<unsigned char> queryBuffer;
